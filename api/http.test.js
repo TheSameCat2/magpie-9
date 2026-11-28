@@ -339,7 +339,7 @@ test('vercel.json configures strict security headers, Trusted Types CSP, and imm
 
   assert.equal(
     globalHeaders['Content-Security-Policy'],
-    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests; require-trusted-types-for 'script'",
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self'; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests; require-trusted-types-for 'script'",
   )
   assert.equal(globalHeaders['X-Frame-Options'], 'DENY')
   assert.equal(globalHeaders['X-Content-Type-Options'], 'nosniff')

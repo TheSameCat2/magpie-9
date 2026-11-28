@@ -38,6 +38,21 @@ test('CSP enforces Trusted Types, blocks framing and objects, and forbids inline
   assert.doesNotMatch(CSP, /unsafe-inline|unsafe-eval/)
 })
 
+// GLTFLoader hands a GLB's embedded textures to fetch() (or an <img>) as blob:
+// URLs. Without blob: in both directives every model loads untextured.
+test('CSP lets embedded GLB textures load from blob: without widening script sources', () => {
+  const directives = new Map(
+    CSP.split('; ').map((directive) => {
+      const [name, ...sources] = directive.split(' ')
+      return [name, sources]
+    }),
+  )
+  assert.ok(directives.get('connect-src').includes('blob:'))
+  assert.ok(directives.get('img-src').includes('blob:'))
+  assert.ok(!directives.get('script-src').includes('blob:'))
+  assert.ok(!directives.get('default-src').includes('blob:'))
+})
+
 test('serveFile attaches CSP, nosniff, referrer-policy, permissions-policy, and no-store', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'magpie-protocol-'))
   try {

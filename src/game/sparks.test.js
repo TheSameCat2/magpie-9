@@ -27,7 +27,7 @@ function harness({ score = 0, slots = [] } = {}) {
 }
 
 function hatch(z, active = true) {
-  return { type: 'bulkhead', active, z, depth: 0.3, hole: { x: 0.5, y: -0.4, w: 2.8, h: 3.2 } }
+  return { type: 'bulkhead', active, z, depth: 0.3, faceZ: 0.15, hole: { x: 0.5, y: -0.4, w: 2.8, h: 3.2 } }
 }
 
 test('edge sparks fire once per active gate on the plate face, in the sector colour', () => {
@@ -36,7 +36,7 @@ test('edge sparks fire once per active gate on the plate face, in the sector col
     slots: [
       hatch(-20),
       hatch(-40, false),
-      { type: 'pylon', active: true, z: -8, depth: 0.42, side: 'left', edge: 0.05 },
+      { type: 'pylon', active: true, z: -8, depth: 0.42, faceZ: 0.21, side: 'left', edge: 0.05 },
     ],
   })
   sparks.update(1 / 60, true)
@@ -54,6 +54,16 @@ test('edge sparks fire once per active gate on the plate face, in the sector col
   assert.ok(Math.abs(dt - 1 / 60 / proxSum) < 1e-12)
   assert.equal(calls.edge[1][7], sparkPhase(SECTOR * 2 + 3))
   assert.equal(calls.edge[1][8], dt)
+})
+
+test('edge sparks are born on the drawn face when a hero stands ahead of the plate', () => {
+  const dressed = { ...hatch(-10), faceZ: 0.43 }
+  const { sparks, calls } = harness({ slots: [dressed] })
+  sparks.update(1 / 60, true)
+  assert.equal(calls.edge.length, 1)
+  assert.equal(calls.edge[0][2], -10 + 0.43)
+  // How hard the gate sparks still follows the collider face, hero or not.
+  assert.ok(Math.abs(calls.edge[0][9] - edgeProx(-10 + 0.15)) < 1e-6)
 })
 
 test('a held frame (dt = 0) emits nothing', () => {

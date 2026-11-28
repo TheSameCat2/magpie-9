@@ -4,7 +4,8 @@ import { RECYCLE_Z } from '../../config/world.js'
 import { clamp01 } from '../../lib/math.js'
 import { hitObstacle } from '../collision.js'
 import { syncBeforeRender } from '../../render/instancing.js'
-import { configureGate, createGateBatches, createGateSlot, updateSledX } from './slot.js'
+import { configureGate, createGateBatches, createGateSlot, installGateHero, updateSledX } from './slot.js'
+import { loadGateHeroes } from './hero.js'
 import { HOLE_H, HOLE_W, layoutGate, openingShape, pickGateType } from './layout.js'
 import { GATE_COLOR, GATE_KINDS, isHatchGate } from './kinds.js'
 
@@ -24,8 +25,19 @@ const RING_FADE_Z = 3.4
  * The pooled hazard gates. Spawning is driven by `ensureAhead`, which fills
  * the conduit to the horizon using either random picks (`pickGateType`),
  * a fixed order (`typeFor`, tutorial), or a precomputed `course` (challenge).
+ *
+ * @param {import('three').Scene} scene
+ * @param {Record<string, import('three').Material>} materials  shared materials (createMaterials)
+ * @param {object} [options]
+ * @param {Record<string, object | null> | null} [options.heroTemplates]  prepared hero templates to install now (tests)
+ * @param {boolean} [options.loadHeroes]  stream the hero GLBs in; off outside a browser
+ * @param {() => boolean} [options.wantHeroes]  asked when the deferred fetch is about to start; false skips it
  */
-export function createGates(scene, materials) {
+export function createGates(
+  scene,
+  materials,
+  { heroTemplates = null, loadHeroes = typeof window !== 'undefined', wantHeroes } = {},
+) {
   const root = new THREE.Group()
   root.name = 'gates'
   root.matrixAutoUpdate = false
@@ -44,6 +56,36 @@ export function createGates(scene, materials) {
   root.traverse((o) => {
     o.frustumCulled = false
   })
+
+  /**
+   * Install one prepared hero template into every pooled slot. Safe mid-run:
+   * live gates are dressed where they stand and no gameplay state changes.
+   * A second template for a kind replaces the first, which is disposed.
+   *
+   * @returns {boolean} false when the template was refused and the procedural gates stay
+   */
+  function installHero(kind, template) {
+    const replaced = pool[0].heroTemplates[kind]
+    for (let i = 0; i < POOL_SIZE; i++) {
+      // A refusal is about the template, so the first slot speaks for all twelve.
+      if (!installGateHero(pool[i], kind, template)) return false
+    }
+    if (replaced && replaced !== template) {
+      if (replaced.geometry !== template.geometry) replaced.geometry.dispose()
+      if (replaced.material !== template.material) replaced.material.dispose()
+    }
+    return true
+  }
+
+  if (heroTemplates) {
+    for (const kind of Object.keys(heroTemplates)) {
+      if (heroTemplates[kind]) installHero(kind, heroTemplates[kind])
+    }
+  } else if (loadHeroes) {
+    // Heroes stream in behind the procedural fallback, once the page is idle;
+    // a failed or skipped load just keeps it.
+    loadGateHeroes(installHero, { wanted: wantHeroes })
+  }
 
   let spawnIndex = 0
   let lastType = null
@@ -259,6 +301,7 @@ export function createGates(scene, materials) {
   }
 
   return {
+    installHero,
     reset,
     ensureAhead,
     scroll,

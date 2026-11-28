@@ -17,11 +17,14 @@ import { fileURLToPath } from 'node:url'
  * hero meshes; it versions with three, so the cached chunk is still stable
  * across game deploys. index was re-measured at 55.4 kB when the cyber-magpie
  * rig (world/magpie-rig.js) joined the bird; the GLB itself ships as a static
- * file under public/models, not in a JS chunk.
+ * file under public/models, not in a JS chunk. index was re-measured at
+ * 58.2 kB with the gate heroes (world/gates/hero.js: template baking, the
+ * deferred loader and the late install in slot.js); those GLBs are static
+ * files too.
  */
 export const BUDGETS = {
   'three.js': 158_000,
-  'index.js': 56_500,
+  'index.js': 61_000,
   'index.css': 7_500,
   'index.html': 7_000,
 }

@@ -5,6 +5,13 @@ import { createFrameMaterial, createRingMaterial } from '../../render/materials.
 import { createInstanceBatch } from '../../render/instancing.js'
 import { GATE_COLOR, HOLE_H, HOLE_W, LASER_GAP, PYLON_W } from './kinds.js'
 import {
+  GATE_HERO_KIND,
+  GATE_HERO_KINDS,
+  LASER_BAR_SPAN,
+  LASER_COL_SPAN,
+  createGateHeroMesh,
+} from './hero.js'
+import {
   PLATE_DEPTH,
   createBulkheadGeometry,
   updateBulkheadGeometry,
@@ -33,6 +40,12 @@ const SLAB_THICKNESS = 0.14
 const SLAB_LIFT = 0.16
 /** Frame outline extends this far past the opening on each axis. */
 const FRAME_MARGIN = 2.6
+/** A laser band's outline is this much taller than its gap. */
+const LASER_FRAME_MARGIN = 2.2
+/** The frame outline floats this far ahead of the gate's drawn face. */
+const FRAME_LIFT = 0.05
+/** The hero pylon stands this far ahead of the slab's centre plane, so its face clears the slab. */
+const PYLON_HERO_LIFT = 0.12
 
 function hiddenMesh(geometry, material) {
   const mesh = new THREE.Mesh(geometry, material)
@@ -176,7 +189,172 @@ export function createGateSlot(materials, batches = createGateBatches(materials)
     frame,
     ring,
     geometry,
+    /**
+     * Gate-local z of the front-most drawn surface: the procedural face
+     * (depth / 2), or a hero's where one stands ahead of it. The frame sits
+     * just ahead of it and the edge sparks (game/sparks.js) are born on it.
+     */
+    faceZ: PLATE_DEPTH * 0.5,
+    /** Front of the heroes placed by the current configure, 0 with none; setFrame folds it into faceZ. */
+    heroFaceZ: 0,
+    /** Generated hero meshes, installed by installGateHero; null keeps the procedural part. */
+    heroBulkhead: null,
+    heroLaserA: null,
+    heroLaserB: null,
+    heroPylon: null,
+    heroTemplates: { bulkhead: null, laser: null, pylon: null },
   }
+}
+
+/** The slot fields holding each hero kind's pooled meshes. */
+const HERO_FIELDS = {
+  bulkhead: ['heroBulkhead'],
+  laser: ['heroLaserA', 'heroLaserB'],
+  pylon: ['heroPylon'],
+}
+
+/**
+ * Why `template` cannot dress a `kind` gate, or null when it can. Placement
+ * reads `size` on every spawn, so a template without one has to be turned
+ * away here: there it would throw inside the frame loop.
+ */
+export function gateHeroFault(kind, template) {
+  if (!GATE_HERO_KINDS.includes(kind)) return 'unknown kind'
+  if (!template?.geometry || !template?.material) return 'no geometry or material'
+  const size = template.size
+  const extent = (v) => Number.isFinite(v) && v > 0
+  if (!size || !extent(size.x) || !extent(size.y) || !extent(size.z)) return 'no size, or a flat one'
+  return null
+}
+
+/**
+ * Install one hero template into a slot: build its pooled meshes, or point
+ * the ones already there at the new template (which the caller then owns
+ * disposing the old one of). A live gate of that kind is dressed where it
+ * stands. A template the placement code cannot use is refused with a warning
+ * and the procedural gate stays.
+ *
+ * @returns {boolean} whether the template was installed
+ */
+export function installGateHero(gate, kind, template) {
+  const fault = gateHeroFault(kind, template)
+  if (fault) {
+    console.warn(`gate hero '${kind}' not installed: ${fault}`)
+    return false
+  }
+  gate.heroTemplates[kind] = template
+  for (const field of HERO_FIELDS[kind]) {
+    const mesh = gate[field]
+    if (mesh) {
+      mesh.geometry = template.geometry
+      mesh.material = template.material
+    } else {
+      gate[field] = createGateHeroMesh(template)
+      gate.group.add(gate[field])
+    }
+  }
+  if (gate.active && GATE_HERO_KIND[gate.type] === kind) dressLiveGate(gate)
+  return true
+}
+
+/** Stop drawing a part of a live gate without disturbing the rest of it. */
+function retirePart(gate, part) {
+  part.visible = false
+  const at = gate.activeParts.indexOf(part)
+  if (at >= 0) gate.activeParts.splice(at, 1)
+}
+
+function retireParts(gate, parts) {
+  for (let i = 0; i < parts.length; i++) retirePart(gate, parts[i])
+}
+
+/**
+ * Dress a live gate with a hero that finished streaming after it spawned:
+ * place the hero where the gate is now (a sled's hatch mid-swing) and retire
+ * the procedural parts it replaces. Draw state only. Re-running the gate's
+ * configure here would reset `scored`, the pass flash and ring and a sled's
+ * hatch, and a gate already threaded would be counted a second time.
+ */
+function dressLiveGate(gate) {
+  const kind = GATE_HERO_KIND[gate.type]
+  // A second template for the kind: the heroes are already out, at the old size.
+  for (const field of HERO_FIELDS[kind]) retirePart(gate, gate[field])
+  gate.heroFaceZ = 0
+  if (kind === 'bulkhead') {
+    placeBulkheadHero(gate, gate.hole.x, gate.hole.y)
+    retireParts(gate, gate.rims)
+    retireParts(gate, gate.clamps)
+    retireParts(gate, gate.pistons)
+    retireParts(gate, gate.pistonRods)
+  } else if (kind === 'laser') {
+    placeLaserHeroes(gate, gate.type === 'laser-bar')
+    retireParts(gate, gate.nozzles)
+  } else {
+    placePylonHero(gate)
+  }
+  seatFrame(gate)
+}
+
+// Templates arrive baked to world size (hero.js), so a hero is placed at unit
+// scale: a scale here would skew its normals in the bend shaders. The one
+// exception is the laser rail's length, a few percent either way.
+
+/** Show a placed hero and note how far forward its `depth` reaches. */
+function showHero(gate, hero, depth) {
+  showPart(gate, hero)
+  gate.heroFaceZ = Math.max(gate.heroFaceZ, hero.position.z + depth * 0.5)
+}
+
+function placeBulkheadHero(gate, ox, oy) {
+  const hero = gate.heroBulkhead
+  if (!hero) return false
+  hero.rotation.set(0, 0, 0)
+  hero.scale.set(1, 1, 1)
+  hero.position.set(ox, oy, SLAB_LIFT)
+  showHero(gate, hero, gate.heroTemplates.bulkhead.size.z)
+  return true
+}
+
+function placeLaserHeroes(gate, horizontal) {
+  const a = gate.heroLaserA
+  const b = gate.heroLaserB
+  if (!a || !b) return false
+  const size = gate.heroTemplates.laser.size
+  const sx = (horizontal ? LASER_BAR_SPAN : LASER_COL_SPAN) / size.x
+  const half = size.y * 0.5
+  a.scale.set(sx, 1, 1)
+  b.scale.set(sx, 1, 1)
+  if (horizontal) {
+    a.rotation.set(0, 0, 0)
+    a.position.set(0, gate.gapY + gate.gapH * 0.5 + half, 0)
+    b.rotation.set(0, 0, Math.PI)
+    b.position.set(0, gate.gapY - gate.gapH * 0.5 - half, 0)
+  } else {
+    a.rotation.set(0, 0, Math.PI / 2)
+    a.position.set(gate.gapX - gate.gapW * 0.5 - half, 0, 0)
+    b.rotation.set(0, 0, -Math.PI / 2)
+    b.position.set(gate.gapX + gate.gapW * 0.5 + half, 0, 0)
+  }
+  showHero(gate, a, size.z)
+  showHero(gate, b, size.z)
+  return true
+}
+
+function placePylonHero(gate) {
+  const hero = gate.heroPylon
+  if (!hero) return false
+  const size = gate.heroTemplates.pylon.size
+  const left = gate.side === 'left'
+  // The template's edge bus is on +X. A half turn about Y points it at the
+  // gap of a right-hand pylon and shows the model's other broad face; unlike
+  // the slab's negative scale it keeps the triangle winding, so the
+  // single-sided material still draws.
+  hero.rotation.set(0, left ? 0 : Math.PI, 0)
+  hero.scale.set(1, 1, 1)
+  const half = size.x * 0.5
+  hero.position.set(left ? gate.edge - half : gate.edge + half, 0, PYLON_HERO_LIFT)
+  showHero(gate, hero, size.z)
+  return true
 }
 
 function hideParts(gate) {
@@ -189,6 +367,7 @@ function hideParts(gate) {
   gate.sled = null
   gate.ringT = -1
   gate.hit = 0
+  gate.heroFaceZ = 0
 }
 
 function placeHatchMechanics(gate, ox, oy) {
@@ -242,6 +421,8 @@ function placeHatchMechanics(gate, ox, oy) {
 }
 
 function placeRims(gate, ox, oy) {
+  // A bulkhead hero carries its own rims, clamps and pistons.
+  if (placeBulkheadHero(gate, ox, oy)) return
   const hw = HOLE_W * 0.5
   const hh = HOLE_H * 0.5
   const horizW = HOLE_W + RIM_T
@@ -353,6 +534,23 @@ export function updateSledX(gate) {
   movePartX(gate.pistons[1], ox)
   movePartX(gate.pistonRods[0], ox)
   movePartX(gate.pistonRods[1], ox)
+  if (gate.heroBulkhead) movePartX(gate.heroBulkhead, ox)
+  // The outline is the hatch's, not the slot's: left at the swing's centre it marks an opening that is not there.
+  movePartX(gate.frame, ox)
+}
+
+/**
+ * Seat the frame just ahead of the gate's drawn face: the plate, or a hero
+ * standing ahead of it. Every configure places its heroes before its frame,
+ * and a late install re-seats it, so their reach is known here.
+ */
+function seatFrame(gate) {
+  gate.faceZ = Math.max(gate.depth * 0.5, gate.heroFaceZ)
+  const z = gate.faceZ + FRAME_LIFT
+  const frame = gate.frame
+  frame.position.z = z
+  frame.matrix.elements[14] = z
+  frame.matrixWorld.elements[14] = z + gate.z
 }
 
 function setFrame(gate, mode, x, y, w, h, halfW, halfH, edgeSign, color, roll) {
@@ -367,7 +565,8 @@ function setFrame(gate, mode, x, y, w, h, halfW, halfH, edgeSign, color, roll) {
   u.uSeed.value = Math.random()
   gate.frame.scale.set(w, h, 1)
   gate.frame.rotation.z = roll
-  gate.frame.position.set(x, y, gate.depth * 0.5 + 0.05)
+  gate.frame.position.set(x, y, 0)
+  seatFrame(gate)
   showPart(gate, gate.frame)
 }
 
@@ -398,18 +597,21 @@ function configureLaserBar(gate, layout) {
   gate.gapY = layout.gapY
   gate.gapH = LASER_GAP
   gate.depth = LASER_DEPTH
+  // Slabs still fill to the walls; a hero rail dresses the gap edge in front of them.
+  const hasHero = placeLaserHeroes(gate, true)
   placeSlabs(gate, gate.laserTop, gate.laserBot, gate.gapY, LASER_GAP, 0)
+  if (!hasHero) {
+    // Ceramic emitter nozzle rails
+    const topNozzle = gate.nozzles[0]
+    topNozzle.scale.set(TUNNEL_VERTEX_RADIUS * 2, 0.12, LASER_DEPTH + 0.08)
+    topNozzle.position.set(0, gate.gapY + LASER_GAP * 0.5 + 0.06, 0)
+    showPart(gate, topNozzle)
 
-  // Ceramic emitter nozzle rails
-  const topNozzle = gate.nozzles[0]
-  topNozzle.scale.set(TUNNEL_VERTEX_RADIUS * 2, 0.12, LASER_DEPTH + 0.08)
-  topNozzle.position.set(0, gate.gapY + LASER_GAP * 0.5 + 0.06, 0)
-  showPart(gate, topNozzle)
-
-  const botNozzle = gate.nozzles[1]
-  botNozzle.scale.set(TUNNEL_VERTEX_RADIUS * 2, 0.12, LASER_DEPTH + 0.08)
-  botNozzle.position.set(0, gate.gapY - LASER_GAP * 0.5 - 0.06, 0)
-  showPart(gate, botNozzle)
+    const botNozzle = gate.nozzles[1]
+    botNozzle.scale.set(TUNNEL_VERTEX_RADIUS * 2, 0.12, LASER_DEPTH + 0.08)
+    botNozzle.position.set(0, gate.gapY - LASER_GAP * 0.5 - 0.06, 0)
+    showPart(gate, botNozzle)
+  }
 
   setFrame(
     gate,
@@ -417,7 +619,7 @@ function configureLaserBar(gate, layout) {
     0,
     gate.gapY,
     TUNNEL_VERTEX_RADIUS * 2,
-    LASER_GAP + 2.2,
+    LASER_GAP + LASER_FRAME_MARGIN,
     0,
     LASER_GAP * 0.5,
     1,
@@ -430,18 +632,20 @@ function configureLaserCol(gate, layout) {
   gate.gapX = layout.gapX
   gate.gapW = LASER_GAP
   gate.depth = LASER_DEPTH
+  const hasHero = placeLaserHeroes(gate, false)
   // laserBot glows on its local +Y, so it is the slab left of the gap.
   placeColumnSlabs(gate, gate.laserBot, gate.laserTop, gate.gapX, LASER_GAP)
-
-  const railH = TUNNEL_APOTHEM * 2
-  const leftNozzle = gate.nozzles[0]
-  const rightNozzle = gate.nozzles[1]
-  leftNozzle.scale.set(0.12, railH, LASER_DEPTH + 0.08)
-  rightNozzle.scale.set(0.12, railH, LASER_DEPTH + 0.08)
-  leftNozzle.position.set(gate.gapX - LASER_GAP * 0.5 - 0.06, 0, 0)
-  rightNozzle.position.set(gate.gapX + LASER_GAP * 0.5 + 0.06, 0, 0)
-  showPart(gate, leftNozzle)
-  showPart(gate, rightNozzle)
+  if (!hasHero) {
+    const railH = TUNNEL_APOTHEM * 2
+    const leftNozzle = gate.nozzles[0]
+    const rightNozzle = gate.nozzles[1]
+    leftNozzle.scale.set(0.12, railH, LASER_DEPTH + 0.08)
+    rightNozzle.scale.set(0.12, railH, LASER_DEPTH + 0.08)
+    leftNozzle.position.set(gate.gapX - LASER_GAP * 0.5 - 0.06, 0, 0)
+    rightNozzle.position.set(gate.gapX + LASER_GAP * 0.5 + 0.06, 0, 0)
+    showPart(gate, leftNozzle)
+    showPart(gate, rightNozzle)
+  }
 
   // The band-mode frame outlines a horizontal band; roll it upright.
   setFrame(
@@ -450,7 +654,7 @@ function configureLaserCol(gate, layout) {
     gate.gapX,
     0,
     TUNNEL_APOTHEM * 2,
-    LASER_GAP + 2.2,
+    LASER_GAP + LASER_FRAME_MARGIN,
     0,
     LASER_GAP * 0.5,
     1,
@@ -481,7 +685,7 @@ function configureSled(gate, layout) {
   setFrame(
     gate,
     FRAME_MODE.hatch,
-    baseX,
+    gate.hole.x,
     baseY,
     HOLE_W + amp * 2 + FRAME_MARGIN,
     HOLE_H + FRAME_MARGIN,
@@ -498,6 +702,9 @@ function configurePylon(gate, layout) {
   gate.side = side
   gate.edge = edge
   gate.depth = PYLON_D
+
+  // The shader slab still fills to the wall; the hero monolith stands proud of it.
+  placePylonHero(gate)
 
   // Wall anchor brackets
   const topBracket = gate.pylonBrackets[0]

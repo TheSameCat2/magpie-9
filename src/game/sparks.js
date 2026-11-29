@@ -39,7 +39,8 @@ export function createSparks({ fx, gates, bird, run }) {
       fx.edgeSparks(
         shape.x,
         shape.y,
-        gate.z + gate.depth * 0.5,
+        // Born on the drawn face, which a hero moves ahead of the collider's.
+        gate.z + gate.faceZ,
         shape.hw,
         shape.hh,
         shape.edges,

@@ -91,8 +91,15 @@ data (no meshes): scroll, `curvatureAt`, and `sample` into `UNIFORMS.uBend`.
 Gameplay stays in straight path space; only the renderer bends. `gates/`
 is split into `kinds.js` (one descriptor per hazard: layout, collision, spark
 shapes, colour), `layout.js` (spawn policy: `pickGateType`), `geometry.js`
-(shared buffer geometries), `slot.js` (per-slot mesh wiring), and `index.js`
-(the pool: spawn, scroll, hit test, celebrate). Add a hazard by adding one
+(shared buffer geometries), `slot.js` (per-slot mesh wiring), `hero.js`
+(generated GLB heroes in `public/models/gate-*.glb` that dress each opening;
+the procedural parts stay the fallback and own the exact hole/gap/edge), and `index.js`
+(the pool: spawn, scroll, hit test, celebrate). The heroes are fetched once
+the page is idle, and not at all on the lowest quality rung (`main.js` passes
+`wantHeroes`). One that lands mid-run dresses the live gates where they stand:
+`installGateHero` changes what is drawn, never `scored`, the pass effects, the
+collider or a sled's swing. `docs/models/manifest-3d.md` describes the files
+and how they are repacked. Add a hazard by adding one
 entry to `GATE_KINDS` and one mesh builder to `slot.js`; the completeness
 test fails until both exist.
 

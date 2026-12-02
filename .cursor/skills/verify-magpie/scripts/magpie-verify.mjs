@@ -1182,6 +1182,64 @@ async function doctor() {
   if (!report.ok) process.exitCode = 1
 }
 
+async function pointerClick(client, selector, region) {
+  const point = await evaluate(
+    client,
+    `(() => {
+      const root = document.querySelector(${JSON.stringify(selector)})
+      if (!root) return { ok: false, reason: 'missing' }
+      const describe = (el) => (el ? el.id || el.className || el.tagName : 'none')
+      if (${JSON.stringify(region || '')} === 'backdrop') {
+        const card = root.querySelector('.help-card')
+        if (!card) return { ok: false, reason: 'no help card' }
+        const rect = root.getBoundingClientRect()
+        const candidates = [
+          [rect.left + 6, rect.top + rect.height / 2],
+          [rect.right - 6, rect.top + rect.height / 2],
+          [rect.left + rect.width / 2, rect.top + 6],
+        ]
+        for (const [x, y] of candidates) {
+          if (document.elementFromPoint(x, y) === root) return { ok: true, x, y }
+        }
+        return { ok: false, reason: 'no backdrop point outside the card' }
+      }
+      const style = getComputedStyle(root)
+      if (root.classList.contains('hidden') || style.display === 'none' || style.visibility === 'hidden') {
+        return { ok: false, reason: 'not visible' }
+      }
+      root.scrollIntoView({ block: 'center', inline: 'center' })
+      const box = root.getBoundingClientRect()
+      if (box.width < 1 || box.height < 1) return { ok: false, reason: 'zero box' }
+      const x = box.left + box.width / 2
+      const y = box.top + box.height / 2
+      const hit = document.elementFromPoint(x, y)
+      if (hit !== root && !root.contains(hit)) {
+        return { ok: false, reason: 'obscured by ' + describe(hit) + ' at ' + Math.round(x) + ',' + Math.round(y) }
+      }
+      return { ok: true, x, y }
+    })()`,
+  )
+  if (!point?.ok) throw new Error(`click ${selector} failed: ${point?.reason || 'no point'}`)
+  await client.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+  await client.call('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+  await client.call('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+  if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+}
+
 async function click(args) {
   const state = loadState()
   const selector = args.selector
@@ -1202,61 +1260,7 @@ async function click(args) {
       if (args.screenshot)
         console.log(`ok screenshot ${await writeScreenshot(client, state, args.screenshot)}`)
     }
-    const point = await evaluate(
-      client,
-      `(() => {
-        const root = document.querySelector(${JSON.stringify(selector)})
-        if (!root) return { ok: false, reason: 'missing' }
-        const describe = (el) => (el ? el.id || el.className || el.tagName : 'none')
-        if (${JSON.stringify(region || '')} === 'backdrop') {
-          const card = root.querySelector('.help-card')
-          if (!card) return { ok: false, reason: 'no help card' }
-          const rect = root.getBoundingClientRect()
-          const candidates = [
-            [rect.left + 6, rect.top + rect.height / 2],
-            [rect.right - 6, rect.top + rect.height / 2],
-            [rect.left + rect.width / 2, rect.top + 6],
-          ]
-          for (const [x, y] of candidates) {
-            if (document.elementFromPoint(x, y) === root) return { ok: true, x, y }
-          }
-          return { ok: false, reason: 'no backdrop point outside the card' }
-        }
-        const style = getComputedStyle(root)
-        if (root.classList.contains('hidden') || style.display === 'none' || style.visibility === 'hidden') {
-          return { ok: false, reason: 'not visible' }
-        }
-        root.scrollIntoView({ block: 'center', inline: 'center' })
-        const box = root.getBoundingClientRect()
-        if (box.width < 1 || box.height < 1) return { ok: false, reason: 'zero box' }
-        const x = box.left + box.width / 2
-        const y = box.top + box.height / 2
-        const hit = document.elementFromPoint(x, y)
-        if (hit !== root && !root.contains(hit)) {
-          return { ok: false, reason: 'obscured by ' + describe(hit) + ' at ' + Math.round(x) + ',' + Math.round(y) }
-        }
-        return { ok: true, x, y }
-      })()`,
-    )
-    if (!point?.ok) throw new Error(`click ${selector} failed: ${point?.reason || 'no point'}`)
-    await client.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-    })
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-    })
-    if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+    await pointerClick(client, selector, region)
     if (field) {
       // A value painted in the press handler (the resume digit) is already
       // on screen. Yielding a frame first lets a slow frame skip it: the
@@ -1286,29 +1290,61 @@ async function click(args) {
   console.log(`ok click ${selector}${region ? ` ${region}` : ''}${waited}`)
 }
 
+async function dispatchKey(client, name) {
+  const spec = KEYS[name]
+  if (!spec) throw new Error(`unsupported --key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  const dispatch = (type) =>
+    client.call('Input.dispatchKeyEvent', {
+      type,
+      key: spec.key,
+      code: spec.code,
+      windowsVirtualKeyCode: spec.vk,
+      nativeVirtualKeyCode: spec.vk,
+      text: type === 'keyDown' ? spec.text || '' : '',
+      unmodifiedText: type === 'keyDown' ? spec.text || '' : '',
+    })
+  await dispatch('keyDown')
+  await dispatch('keyUp')
+  await waitFrames(client)
+  if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+}
+
 async function press(args) {
   const state = loadState()
   const name = args.key
-  const spec = KEYS[name]
-  if (!spec) throw new Error(`unsupported --key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  if (!name) throw new Error('press requires --key')
+  const field = args['wait-field']
+  const equals = args['wait-equals']
+  const thenKey = args['then-key']
+  const thenClick = args['then-click']
+  if ((field && equals == null) || (!field && equals != null)) {
+    throw new Error('press wait requires both --wait-field and --wait-equals')
+  }
+  if ((thenKey || thenClick) && !field) {
+    throw new Error('press --then-key and --then-click require --wait-field and --wait-equals')
+  }
+  if (thenKey && thenClick) throw new Error('press takes only one of --then-key and --then-click')
   await withPage(state, async (client) => {
-    const dispatch = (type) =>
-      client.call('Input.dispatchKeyEvent', {
-        type,
-        key: spec.key,
-        code: spec.code,
-        windowsVirtualKeyCode: spec.vk,
-        nativeVirtualKeyCode: spec.vk,
-        text: type === 'keyDown' ? spec.text || '' : '',
-        unmodifiedText: type === 'keyDown' ? spec.text || '' : '',
-      })
-    await dispatch('keyDown')
-    await dispatch('keyUp')
-    await waitFrames(client)
-    if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+    await dispatchKey(client, name)
+    if (!field) return
+    const matched = await pollProbe(client, {
+      field,
+      equals: String(equals),
+      timeout: Number(args.timeout || 5000),
+    })
+    // Click or second key before any frame capture. A screenshot first spends
+    // the fall, and the PAUSE button is gone by the time the pointer arrives.
+    if (thenClick) {
+      await pointerClick(client, thenClick)
+      await waitFrames(client)
+    }
+    if (thenKey) await dispatchKey(client, thenKey)
+    await captureMatch(client, state, matched, args)
   })
-  logAction(state, `press ${name}`)
-  console.log(`ok press ${name}`)
+  const waited = field ? ` wait ${field}=${equals}` : ''
+  const then = thenKey ? ` then ${thenKey}` : thenClick ? ` then click ${thenClick}` : ''
+  logAction(state, `press ${name}${waited}${then}`)
+  console.log(`ok press ${name}${waited}${then}`)
 }
 
 async function blur() {
@@ -1375,6 +1411,7 @@ async function expect(args) {
 async function wait(args) {
   const state = loadState()
   if (args.ms) {
+    if (args['then-key']) throw new Error('wait --ms cannot take --then-key')
     await sleep(Number(args.ms))
     logAction(state, `wait ms=${args.ms}`)
     console.log(`ok wait ${args.ms}ms`)
@@ -1382,14 +1419,20 @@ async function wait(args) {
   }
   if (!args.field || args.equals == null) throw new Error('wait requires --ms, or --field and --equals')
   const timeout = Number(args.timeout || 5000)
+  const thenKey = args['then-key']
   await withPage(state, async (client) => {
     const matched = await pollProbe(client, { field: args.field, equals: String(args.equals), timeout })
+    // The key goes out before any frame capture. A screenshot here would spend
+    // the fall, and the drone would be on the floor by the time a later command
+    // could press P.
+    if (thenKey) await dispatchKey(client, thenKey)
     await captureMatch(client, state, matched, args)
   })
   const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
   const snap = args.snapshot ? ` snapshot ${args.snapshot}` : ''
-  logAction(state, `wait ${args.field}=${args.equals}${snap}${shot}`)
-  console.log(`ok wait ${args.field}=${args.equals}`)
+  const then = thenKey ? ` then ${thenKey}` : ''
+  logAction(state, `wait ${args.field}=${args.equals}${then}${snap}${shot}`)
+  console.log(`ok wait ${args.field}=${args.equals}${then}`)
 }
 
 async function cleanup() {
@@ -1419,8 +1462,8 @@ function usage() {
   launch [--surface vite|production|desktop|packaged]
   doctor
   click --selector <css> [--region backdrop] [--wait-field <field> --wait-equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>]]
-  wait --field <probeField> --equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>] | wait --ms <n>
-  press --key <key>
+  wait --field <probeField> --equals <value> [--timeout ms] [--then-key <key>] [--snapshot <path>] [--screenshot <path>] | wait --ms <n>
+  press --key <key> [--wait-field <field> --wait-equals <value> [--timeout ms] [--then-key <key> | --then-click <css>] [--snapshot <path>] [--screenshot <path>]]
   blur
   screenshot --path <evidence-relative>
   snapshot --path <evidence-relative>

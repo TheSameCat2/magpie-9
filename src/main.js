@@ -70,8 +70,8 @@ if (renderer) {
   })
 
   const bird = createBird(scene, materials)
-  const tunnel = createTunnel(scene, materials)
-  // The gate heroes are 5.5 MB of dressing: the lowest rung keeps the procedural gates.
+  // The gate and tunnel heroes are megabytes of dressing: the lowest rung keeps the procedural props.
+  const tunnel = createTunnel(scene, materials, { wantHeroes: () => quality.level > 0 })
   const gates = createGates(scene, materials, { wantHeroes: () => quality.level > 0 })
   const powerups = createPowerups(scene)
   const bends = createBends()

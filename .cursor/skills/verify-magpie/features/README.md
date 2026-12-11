@@ -44,7 +44,7 @@ Keep implementation details out of the map. Name only player paths, stable handl
 
 - [Main menu](./menu.md) covers keyboard movement, NEW GAME, BENDS, CHALLENGE, and CREDITS.
 - [Settings](./settings.md) covers volume channels and graphics quality.
-- [Field manual](./help.md) covers the HELP button, the menu row, the H key, the reboot card, and every way to close the manual.
+- [Field manual](./help.md) covers the HELP button, the menu row, the H key, the reboot card, the tutorial session-ended card, and every way to close the manual.
 - [Scores](./scores.md) covers the SCORES screen. The Vite launch and an unpackaged desktop shell with the API origin unset show `BOARD OFFLINE`. The production site and a packaged shell show the live board.
 - [Pause](./pause.md) covers the pause menu, ignored flaps, the resume countdown, and QUIT.
 - [Tutorial](./tutorial.md) covers the flight card, jump to begin, leaving back to the menu, and the session-ended card.

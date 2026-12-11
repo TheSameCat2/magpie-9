@@ -1,6 +1,6 @@
 # Field manual
 
-The field manual explains flight, controls, orbs, and the daily challenge. It opens over the menu or the reboot card, and flaps do not start or dismiss a run while it is open.
+The field manual explains flight, controls, orbs, and the daily challenge. It opens over the menu, the reboot card, or the tutorial session-ended card, and flaps do not start or dismiss a run while it is open.
 
 ## Sub-features
 
@@ -8,6 +8,7 @@ The field manual explains flight, controls, orbs, and the daily challenge. It op
 - `help-key` opens and closes the manual with H.
 - `help-menu` opens the manual from the HELP menu row.
 - `help-dead` opens the manual from the reboot card with H or the HELP button.
+- `help-tutorial-ended` opens the manual from the HELP button or H on the tutorial session-ended card. Closing it leaves that card up. The steps are in `tutorial.md`.
 - `help-flap-blocked` keeps the manual open when the player flaps.
 - `help-close` closes it from CLOSE, Escape, Backspace, H, or the dimmed backdrop.
 - `help-storage` writes no `magpie9.*` keys.
@@ -18,6 +19,7 @@ The field manual explains flight, controls, orbs, and the daily challenge. It op
 - Choose HELP in the main menu (`#menu button[data-item="help"]`).
 - Press H on the menu.
 - Press H on the reboot card after a crash, or choose the HELP button (`#btnHelp`). That button stays on the reboot card.
+- On the tutorial card titled TUTORIAL, choose HELP or press H. Those steps are driven in `tutorial.md`.
 - Close with CLOSE (`#btnHelpClose`), Escape, Backspace, H, or a press on the dimmed backdrop outside the card.
 
 ## Driving it with magpie-verify
@@ -27,7 +29,7 @@ Preconditions:
 - `doctor` reports the launch url, revision, and a visible page.
 - `expect menu` passes.
 - `expect storage-empty` passes.
-- No run has been started yet. The reboot-card entry is reached later in this recipe, after a crash.
+- No run has been started yet. The reboot-card entry is reached later in this recipe, after a crash. The tutorial session-ended entry is reached in `tutorial.md`.
 
 - **Menu before.** Capture the closed menu. Run `node .cursor/skills/verify-magpie/scripts/magpie-verify.mjs screenshot --path help/01-menu.png` and `node .cursor/skills/verify-magpie/scripts/magpie-verify.mjs snapshot --path help/01-menu.txt`. The shot shows MAGPIE-9 and NEW GAME. The snapshot has `helpHidden: true` and `storage: (empty)`.
 - **HELP button.** Choose HELP. Run `node .cursor/skills/verify-magpie/scripts/magpie-verify.mjs click --selector '#btnHelp'` and `node .cursor/skills/verify-magpie/scripts/magpie-verify.mjs expect help-open`. The heading is FIELD MANUAL and the menu card is covered.
@@ -67,7 +69,7 @@ Preconditions:
 - W on the bare menu moves the highlight. Use it as a flap only while the manual is open.
 - M mutes even while the manual is open and writes `magpie9.mute`. This recipe must not press M.
 - The backdrop press needs a viewport wider than the 780px card. Launch sets 1280×800. If no point lands on `#help` outside `.help-card`, the step fails.
-- H does nothing on a live run. The reboot card is the crash entry, and only after the heading reads REBOOT.
+- H does nothing on a live run, and the HELP button is not on screen during one. Both open the manual on the reboot card, after the heading reads REBOOT, and on the tutorial card titled TUTORIAL. Escape closes the manual and leaves that card up. Backspace closes it too.
 - The first flap off JUMP TO BEGIN is enough to hit the floor before a gate when the player does not flap again. If the prompt is not `RUN 0`, the run cleared a gate or never went live; do not retarget the expect to the score you happened to get.
 - Returning to the menu hides the prompt and leaves the text `RUN 0`. The next `wait --field prompt --equals 'RUN 0'` matches that hidden text immediately, including while the next run is in the air. A second crash in the same session waits on `heading` `REBOOT`.
 - A best of 0 does not write `magpie9.best`. Any `magpie9.*` key fails `storage-empty`.

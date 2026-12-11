@@ -429,6 +429,7 @@ function connectCdp(wsUrl) {
   let next = 1
   const pending = new Map()
   const exceptions = []
+  const listeners = new Set()
 
   ws.addEventListener('message', (event) => {
     const message = JSON.parse(event.data)
@@ -442,12 +443,19 @@ function connectCdp(wsUrl) {
         message.params.exceptionDetails?.exception?.description || message.params.exceptionDetails?.text,
       )
     }
+    if (message.method) {
+      for (const listener of listeners) listener(message)
+    }
   })
 
   return new Promise((resolve, reject) => {
     ws.addEventListener('open', () => {
       resolve({
         exceptions,
+        listen(fn) {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
         call(method, params = {}, timeout = 15000) {
           const id = next++
           ws.send(JSON.stringify({ id, method, params }))
@@ -1182,6 +1190,116 @@ async function doctor() {
   if (!report.ok) process.exitCode = 1
 }
 
+function pointExpression(selector, region) {
+  return `(() => {
+    const root = document.querySelector(${JSON.stringify(selector)})
+    if (!root) return { ok: false, reason: 'missing' }
+    const describe = (el) => (el ? el.id || el.className || el.tagName : 'none')
+    if (${JSON.stringify(region || '')} === 'backdrop') {
+      const card = root.querySelector('.help-card')
+      if (!card) return { ok: false, reason: 'no help card' }
+      const rect = root.getBoundingClientRect()
+      const candidates = [
+        [rect.left + 6, rect.top + rect.height / 2],
+        [rect.right - 6, rect.top + rect.height / 2],
+        [rect.left + rect.width / 2, rect.top + 6],
+      ]
+      for (const [x, y] of candidates) {
+        if (document.elementFromPoint(x, y) === root) return { ok: true, x, y }
+      }
+      return { ok: false, reason: 'no backdrop point outside the card' }
+    }
+    const style = getComputedStyle(root)
+    if (root.classList.contains('hidden') || style.display === 'none' || style.visibility === 'hidden') {
+      return { ok: false, reason: 'not visible' }
+    }
+    root.scrollIntoView({ block: 'center', inline: 'center' })
+    const box = root.getBoundingClientRect()
+    if (box.width < 1 || box.height < 1) return { ok: false, reason: 'zero box' }
+    const x = box.left + box.width / 2
+    const y = box.top + box.height / 2
+    const hit = document.elementFromPoint(x, y)
+    if (hit !== root && !root.contains(hit)) {
+      return {
+        ok: false,
+        reason: 'obscured by ' + describe(hit) + ' at ' + Math.round(x) + ',' + Math.round(y),
+      }
+    }
+    return { ok: true, x, y }
+  })()`
+}
+
+async function locateAndPress(client, selector, region) {
+  const point = await evaluate(client, pointExpression(selector, region))
+  if (!point?.ok) throw new Error(`click ${selector} failed: ${point?.reason || 'no point'}`)
+  await client.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+  await client.call('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+  await client.call('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+  if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+}
+
+// Page.captureScreenshot's canvas read outlasts a fall, so the press would
+// land on the reboot card. A screencast frame arrives with the pixels already
+// in hand; write that frame, then press on this same connection.
+async function pressAfterLiveFrame(state, client, args, selector, region) {
+  const target = evidenceFile(state, args.screenshot)
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  let stopListen = () => {}
+  let timer
+  let rejectFrame = () => {}
+  let settled = false
+  const frame = new Promise((resolve, reject) => {
+    rejectFrame = reject
+    timer = setTimeout(() => {
+      settled = true
+      reject(new Error('no screencast frame'))
+    }, 8000)
+    stopListen = client.listen((message) => {
+      if (message.method !== 'Page.screencastFrame' || settled) return
+      settled = true
+      clearTimeout(timer)
+      stopListen()
+      resolve(message.params)
+    })
+  })
+  try {
+    await client.call('Page.startScreencast', {
+      format: 'png',
+      everyNthFrame: 1,
+      maxWidth: VIEW_W,
+      maxHeight: VIEW_H,
+    })
+    const params = await frame
+    fs.writeFileSync(target, Buffer.from(params.data, 'base64'))
+    console.log(`ok screenshot ${target}`)
+    await client.call('Page.screencastFrameAck', { sessionId: params.sessionId })
+    await locateAndPress(client, selector, region)
+  } finally {
+    clearTimeout(timer)
+    stopListen()
+    if (!settled) {
+      settled = true
+      rejectFrame(new Error('screencast stopped'))
+    }
+    frame.catch(() => {})
+    await client.call('Page.stopScreencast').catch(() => {})
+  }
+}
+
 async function click(args) {
   const state = loadState()
   const selector = args.selector
@@ -1194,69 +1312,15 @@ async function click(args) {
     if ((field && equals == null) || (!field && equals != null)) {
       throw new Error('click wait requires both --wait-field and --wait-equals')
     }
-    // Without a wait, the shot is the screen the press is about to hit. Taking
-    // it in a later command lets a falling run crash before PAUSE can be clicked.
-    if (!field && (args.screenshot || args.snapshot)) {
+    // A shot in a later command lets a falling run crash before PAUSE can be
+    // clicked. The snapshot is a probe read. The PNG is one screencast frame
+    // taken before the press. See pressAfterLiveFrame.
+    if (!field && args.snapshot) {
       const before = await readProbe(client)
-      if (args.snapshot) console.log(`ok snapshot ${await writeSnapshot(state, before, args.snapshot)}`)
-      if (args.screenshot)
-        console.log(`ok screenshot ${await writeScreenshot(client, state, args.screenshot)}`)
+      console.log(`ok snapshot ${await writeSnapshot(state, before, args.snapshot)}`)
     }
-    const point = await evaluate(
-      client,
-      `(() => {
-        const root = document.querySelector(${JSON.stringify(selector)})
-        if (!root) return { ok: false, reason: 'missing' }
-        const describe = (el) => (el ? el.id || el.className || el.tagName : 'none')
-        if (${JSON.stringify(region || '')} === 'backdrop') {
-          const card = root.querySelector('.help-card')
-          if (!card) return { ok: false, reason: 'no help card' }
-          const rect = root.getBoundingClientRect()
-          const candidates = [
-            [rect.left + 6, rect.top + rect.height / 2],
-            [rect.right - 6, rect.top + rect.height / 2],
-            [rect.left + rect.width / 2, rect.top + 6],
-          ]
-          for (const [x, y] of candidates) {
-            if (document.elementFromPoint(x, y) === root) return { ok: true, x, y }
-          }
-          return { ok: false, reason: 'no backdrop point outside the card' }
-        }
-        const style = getComputedStyle(root)
-        if (root.classList.contains('hidden') || style.display === 'none' || style.visibility === 'hidden') {
-          return { ok: false, reason: 'not visible' }
-        }
-        root.scrollIntoView({ block: 'center', inline: 'center' })
-        const box = root.getBoundingClientRect()
-        if (box.width < 1 || box.height < 1) return { ok: false, reason: 'zero box' }
-        const x = box.left + box.width / 2
-        const y = box.top + box.height / 2
-        const hit = document.elementFromPoint(x, y)
-        if (hit !== root && !root.contains(hit)) {
-          return { ok: false, reason: 'obscured by ' + describe(hit) + ' at ' + Math.round(x) + ',' + Math.round(y) }
-        }
-        return { ok: true, x, y }
-      })()`,
-    )
-    if (!point?.ok) throw new Error(`click ${selector} failed: ${point?.reason || 'no point'}`)
-    await client.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-    })
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-    })
-    if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+    if (!field && args.screenshot) await pressAfterLiveFrame(state, client, args, selector, region)
+    else await locateAndPress(client, selector, region)
     if (field) {
       // A value painted in the press handler (the resume digit) is already
       // on screen. Yielding a frame first lets a slow frame skip it: the

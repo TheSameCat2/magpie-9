@@ -211,9 +211,29 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 
-function writeJson(file, value) {
+// Evidence lives on a filesystem that can return EAGAIN under load. A failed
+// append was reporting a click that had already landed as a failure.
+function retryEagain(fn) {
+  let last
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      return fn()
+    } catch (error) {
+      last = error
+      if (error?.code !== 'EAGAIN') throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1))
+    }
+  }
+  throw last
+}
+
+function writeFileRetry(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
+  retryEagain(() => fs.writeFileSync(file, data))
+}
+
+function writeJson(file, value) {
+  writeFileRetry(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 function revisionOf(root) {
@@ -420,8 +440,10 @@ function evidenceFile(state, rel) {
 }
 
 function logAction(state, line) {
+  const file = path.join(state.evidence, 'actions.log')
+  const text = `${new Date().toISOString()} ${line}\n`
   fs.mkdirSync(state.evidence, { recursive: true })
-  fs.appendFileSync(path.join(state.evidence, 'actions.log'), `${new Date().toISOString()} ${line}\n`)
+  retryEagain(() => fs.appendFileSync(file, text))
 }
 
 function connectCdp(wsUrl) {
@@ -469,7 +491,13 @@ function connectCdp(wsUrl) {
           })
         },
         close() {
-          ws.close()
+          // close() can throw EAGAIN after the input has already landed. That
+          // must not fail the command, or a flap looks like it never happened.
+          try {
+            ws.close()
+          } catch {
+            /* socket already gone */
+          }
         },
       })
     })
@@ -553,16 +581,14 @@ async function pollProbe(client, { field, equals, timeout }) {
 
 async function writeScreenshot(client, state, rel) {
   const target = evidenceFile(state, rel)
-  fs.mkdirSync(path.dirname(target), { recursive: true })
   const shot = await client.call('Page.captureScreenshot', { format: 'png' })
-  fs.writeFileSync(target, Buffer.from(shot.data, 'base64'))
+  writeFileRetry(target, Buffer.from(shot.data, 'base64'))
   return target
 }
 
 async function writeSnapshot(state, probe, rel) {
   const target = evidenceFile(state, rel)
-  fs.mkdirSync(path.dirname(target), { recursive: true })
-  fs.writeFileSync(target, formatProbe(probe, state))
+  writeFileRetry(target, formatProbe(probe, state))
   return target
 }
 
@@ -1252,12 +1278,10 @@ async function locateAndPress(client, selector, region) {
   if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
 }
 
-// Page.captureScreenshot's canvas read outlasts a fall, so the press would
-// land on the reboot card. A screencast frame arrives with the pixels already
-// in hand; write that frame, then press on this same connection.
-async function pressAfterLiveFrame(state, client, args, selector, region) {
-  const target = evidenceFile(state, args.screenshot)
-  fs.mkdirSync(path.dirname(target), { recursive: true })
+// Page.captureScreenshot's canvas read outlasts a fall, so a follow-up press
+// would land on the reboot card. A screencast frame arrives with the pixels
+// already in hand.
+async function writeScreencastPng(client, target) {
   let stopListen = () => {}
   let timer
   let rejectFrame = () => {}
@@ -1284,10 +1308,8 @@ async function pressAfterLiveFrame(state, client, args, selector, region) {
       maxHeight: VIEW_H,
     })
     const params = await frame
-    fs.writeFileSync(target, Buffer.from(params.data, 'base64'))
-    console.log(`ok screenshot ${target}`)
+    writeFileRetry(target, Buffer.from(params.data, 'base64'))
     await client.call('Page.screencastFrameAck', { sessionId: params.sessionId })
-    await locateAndPress(client, selector, region)
   } finally {
     clearTimeout(timer)
     stopListen()
@@ -1300,12 +1322,52 @@ async function pressAfterLiveFrame(state, client, args, selector, region) {
   }
 }
 
+async function pressAfterLiveFrame(state, client, args, selector, region) {
+  const target = evidenceFile(state, args.screenshot)
+  await writeScreencastPng(client, target)
+  console.log(`ok screenshot ${target}`)
+  await locateAndPress(client, selector, region)
+}
+
+async function dispatchKey(client, name) {
+  const spec = KEYS[name]
+  if (!spec) throw new Error(`unsupported key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  const dispatch = (type) =>
+    client.call('Input.dispatchKeyEvent', {
+      type,
+      key: spec.key,
+      code: spec.code,
+      windowsVirtualKeyCode: spec.vk,
+      nativeVirtualKeyCode: spec.vk,
+      text: type === 'keyDown' ? spec.text || '' : '',
+      unmodifiedText: type === 'keyDown' ? spec.text || '' : '',
+    })
+  await dispatch('keyDown')
+  await dispatch('keyUp')
+}
+
+// A second process cannot win a wall-clock race: the resume count is 3s, and
+// the drone falls as soon as a live run is left unpaused. The follow-up has
+// to be sent on the session that observed the moment, before any snapshot write.
+async function followUpKey(client, name) {
+  if (!name) return
+  await dispatchKey(client, name)
+  await waitFrames(client)
+}
+
+function requireKeyName(name, flag) {
+  if (!name || name === true) throw new Error(`${flag} requires a key`)
+  if (!KEYS[name]) throw new Error(`unsupported key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  return name
+}
+
 async function click(args) {
   const state = loadState()
   const selector = args.selector
   const region = args.region
   if (!selector) throw new Error('click requires --selector')
   if (region && region !== 'backdrop') throw new Error(`unknown --region ${region}`)
+  const thenKey = args['then-key'] ? requireKeyName(args['then-key'], '--then-key') : null
   await withPage(state, async (client) => {
     const field = args['wait-field']
     const equals = args['wait-equals']
@@ -1327,6 +1389,9 @@ async function click(args) {
       // countdown reads the wall clock, so a late tick jumps from 3 to 1.
       const immediate = await readProbe(client)
       if (String(immediate?.[field]) === String(equals)) {
+        // Key before the snapshot write. The probe is already in hand, and a
+        // slow evidence write must not outlast the resume count.
+        await followUpKey(client, thenKey)
         await captureMatch(client, state, immediate, args)
       } else {
         await waitFrames(client)
@@ -1336,43 +1401,74 @@ async function click(args) {
           equals: String(equals),
           timeout: Number(args.timeout || 2000),
         })
+        await followUpKey(client, thenKey)
         await captureMatch(client, state, matched, args)
       }
     } else {
       await waitFrames(client)
       if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+      await followUpKey(client, thenKey)
     }
+    if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
   })
   const waited = args['wait-field'] ? ` wait ${args['wait-field']}=${args['wait-equals']}` : ''
   const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
   const snap = args.snapshot ? ` snapshot ${args.snapshot}` : ''
-  logAction(state, `click ${selector}${region ? ` region=${region}` : ''}${waited}${snap}${shot}`)
-  console.log(`ok click ${selector}${region ? ` ${region}` : ''}${waited}`)
+  const then = thenKey ? ` then-key ${thenKey}` : ''
+  logAction(state, `click ${selector}${region ? ` region=${region}` : ''}${waited}${snap}${shot}${then}`)
+  console.log(`ok click ${selector}${region ? ` ${region}` : ''}${waited}${then}`)
 }
 
 async function press(args) {
   const state = loadState()
-  const name = args.key
-  const spec = KEYS[name]
-  if (!spec) throw new Error(`unsupported --key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  const name = requireKeyName(args.key, '--key')
+  const field = args['wait-field']
+  const equals = args['wait-equals']
+  const thenKey = args['then-key'] ? requireKeyName(args['then-key'], '--then-key') : null
+  const thenClick = args['then-click']
+  if (thenClick === true) throw new Error('press --then-click requires a selector')
+  if ((field && equals == null) || (!field && equals != null)) {
+    throw new Error('press wait requires both --wait-field and --wait-equals')
+  }
   await withPage(state, async (client) => {
-    const dispatch = (type) =>
-      client.call('Input.dispatchKeyEvent', {
-        type,
-        key: spec.key,
-        code: spec.code,
-        windowsVirtualKeyCode: spec.vk,
-        nativeVirtualKeyCode: spec.vk,
-        text: type === 'keyDown' ? spec.text || '' : '',
-        unmodifiedText: type === 'keyDown' ? spec.text || '' : '',
-      })
-    await dispatch('keyDown')
-    await dispatch('keyUp')
+    await dispatchKey(client, name)
     await waitFrames(client)
     if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+    if (field) {
+      await pollProbe(client, {
+        field,
+        equals: String(equals),
+        timeout: Number(args.timeout || 5000),
+      })
+    }
+    // The frame is the live screen the chained press is about to hit. A
+    // captureScreenshot here spends the fall, and #pause is hidden when the
+    // pointer arrives. The screencast frame is already in hand.
+    const chained = Boolean(thenClick || thenKey)
+    if (args.screenshot && chained) {
+      const target = evidenceFile(state, args.screenshot)
+      await writeScreencastPng(client, target)
+      console.log(`ok screenshot ${target}`)
+    } else if (args.screenshot) {
+      console.log(`ok screenshot ${await writeScreenshot(client, state, args.screenshot)}`)
+    }
+    if (thenClick) {
+      await locateAndPress(client, thenClick, args.region)
+      await waitFrames(client)
+    }
+    await followUpKey(client, thenKey)
+    if (args.snapshot) {
+      const probe = await readProbe(client)
+      console.log(`ok snapshot ${await writeSnapshot(state, probe, args.snapshot)}`)
+    }
+    if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
   })
-  logAction(state, `press ${name}`)
-  console.log(`ok press ${name}`)
+  const waited = field ? ` wait ${field}=${equals}` : ''
+  const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
+  const clicked = thenClick ? ` then-click ${thenClick}` : ''
+  const then = thenKey ? ` then-key ${thenKey}` : ''
+  logAction(state, `press ${name}${waited}${shot}${clicked}${then}`)
+  console.log(`ok press ${name}${waited}${clicked}${then}`)
 }
 
 async function blur() {
@@ -1388,14 +1484,13 @@ async function blur() {
 async function capture(args, kind) {
   const state = loadState()
   const target = evidenceFile(state, args.path)
-  fs.mkdirSync(path.dirname(target), { recursive: true })
   await withPage(state, async (client) => {
     if (kind === 'screenshot') {
       const shot = await client.call('Page.captureScreenshot', { format: 'png' })
-      fs.writeFileSync(target, Buffer.from(shot.data, 'base64'))
+      writeFileRetry(target, Buffer.from(shot.data, 'base64'))
     } else {
       const probe = await readProbe(client)
-      fs.writeFileSync(target, formatProbe(probe, state))
+      writeFileRetry(target, formatProbe(probe, state))
     }
     if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
   })
@@ -1411,7 +1506,7 @@ async function storage() {
   })
   const body = `${JSON.stringify(probe.storage, null, 2)}\n`
   const target = path.join(state.evidence, 'storage.json')
-  fs.writeFileSync(target, body)
+  writeFileRetry(target, body)
   logAction(state, 'storage')
   process.stdout.write(body)
 }
@@ -1439,21 +1534,28 @@ async function expect(args) {
 async function wait(args) {
   const state = loadState()
   if (args.ms) {
+    if (args['then-key']) throw new Error('wait --ms cannot take --then-key')
     await sleep(Number(args.ms))
     logAction(state, `wait ms=${args.ms}`)
     console.log(`ok wait ${args.ms}ms`)
     return
   }
   if (!args.field || args.equals == null) throw new Error('wait requires --ms, or --field and --equals')
+  const thenKey = args['then-key'] ? requireKeyName(args['then-key'], '--then-key') : null
   const timeout = Number(args.timeout || 5000)
   await withPage(state, async (client) => {
     const matched = await pollProbe(client, { field: args.field, equals: String(args.equals), timeout })
+    // The key goes out before any frame capture. A screenshot here would spend
+    // the fall, and the drone would be on the floor by the time a later command
+    // could press P.
+    await followUpKey(client, thenKey)
     await captureMatch(client, state, matched, args)
   })
   const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
   const snap = args.snapshot ? ` snapshot ${args.snapshot}` : ''
-  logAction(state, `wait ${args.field}=${args.equals}${snap}${shot}`)
-  console.log(`ok wait ${args.field}=${args.equals}`)
+  const then = thenKey ? ` then-key ${thenKey}` : ''
+  logAction(state, `wait ${args.field}=${args.equals}${snap}${shot}${then}`)
+  console.log(`ok wait ${args.field}=${args.equals}${then}`)
 }
 
 async function cleanup() {
@@ -1482,9 +1584,9 @@ function usage() {
   return `magpie-verify commands:
   launch [--surface vite|production|desktop|packaged]
   doctor
-  click --selector <css> [--region backdrop] [--wait-field <field> --wait-equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>]]
-  wait --field <probeField> --equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>] | wait --ms <n>
-  press --key <key>
+  click --selector <css> [--region backdrop] [--wait-field <field> --wait-equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>]] [--then-key <key>]
+  wait --field <probeField> --equals <value> [--timeout ms] [--then-key <key>] [--snapshot <path>] [--screenshot <path>] | wait --ms <n>
+  press --key <key> [--wait-field <field> --wait-equals <value> [--timeout ms]] [--screenshot <path>] [--then-click <css>] [--then-key <key>] [--snapshot <path>]
   blur
   screenshot --path <evidence-relative>
   snapshot --path <evidence-relative>
@@ -1513,6 +1615,6 @@ try {
     process.exitCode = command ? 1 : 0
   }
 } catch (error) {
-  console.error(error.message || error)
+  console.error(error.stack || error.message || error)
   process.exitCode = 1
 }

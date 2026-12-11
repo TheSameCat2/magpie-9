@@ -1,4 +1,4 @@
-# Gate hero models — 3D asset manifest
+# Hero models — 3D asset manifest
 
 The models ship from `public/models/`; this manifest lives outside `public/`
 so the build does not serve it.
@@ -39,3 +39,23 @@ Loader: `src/world/gates/hero.js`; slots: `src/world/gates/slot.js`.
 The fetch waits for the page to be idle and is skipped on the lowest quality
 rung. A failed, skipped or pending load keeps the procedural gate; a model that
 lands mid-run dresses the live gates in place without touching gameplay state.
+
+## Tunnel heroes
+
+Generated the same way and repacked as above (unreferenced image dropped,
+base colour and normal maps at 1024x1024 JPEG quality 90). They dress only
+the conduit's detail props; the bend-sliced plates, ribs, and strips stay
+procedural, and scroll, recycle rolls, and collision are unchanged.
+Loader: `src/world/tunnel-hero.js`; placement: `src/world/tunnel.js`.
+
+| File                  | Prop   | What it is                                                                                             | Placed at                                                          |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `tunnel-panel.glb`    | panel  | Wall service panel: vent grille, bolted hatch, ice LED strip, sodium indicators, cable socket.         | The panel stand-in's spot on a wall face; rides its recycle reroll |
+| `tunnel-gantry.glb`   | gantry | Gantry crossbar: top cable conduits, two ice light housings underneath, sodium end stripes, end caps.  | Merged into a six-face ring at the gantry ring's radius and depth  |
+| `tunnel-junction.glb` | cable  | Cable junction housing: ribbed glands on the through cables, side pipe, ice status ring, sodium light. | On the segment's cable run, cables turned onto the conduit axis    |
+
+| File                  | Vertices | Indices | Textures (base colour, normal) | Size    |
+| --------------------- | -------- | ------- | ------------------------------ | ------- |
+| `tunnel-panel.glb`    | 29,460   | 152,556 | 2 x 1024x1024 JPEG             | 2.14 MB |
+| `tunnel-gantry.glb`   | 9,000    | 43,440  | 2 x 1024x1024 JPEG             | 0.91 MB |
+| `tunnel-junction.glb` | 10,958   | 61,596  | 2 x 1024x1024 JPEG             | 0.99 MB |

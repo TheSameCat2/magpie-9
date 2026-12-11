@@ -46,6 +46,7 @@ Preconditions:
 ## Gotchas
 
 - There is no Back on JUMP TO BEGIN. P and Escape do nothing until the run is live. Go live, then pause, then QUIT.
+- A flap and a pause in two processes can miss: the drone hits the floor while the next command connects. This recipe's P landed while the run was still high. When that gap loses, chain the press with `press --key Space --then-click '#pause'` as `pause.md` does.
 - Space or Enter while NEW GAME is focused activates that button again and does not flap. Blur first.
 - CHALLENGE on `npm run dev` toasts BOARD OFFLINE. If `/api/run` is actually up, the wait for BOARD OFFLINE fails because a course started. Report that precondition; do not change the wait to JUMP TO BEGIN for this launch.
 - The toast fades in about 1.2s, and the text is cleared when the `show` class drops. `expect toast` in the next command fails. Catch it with `--wait-field` on the click. The snapshot is the proof.

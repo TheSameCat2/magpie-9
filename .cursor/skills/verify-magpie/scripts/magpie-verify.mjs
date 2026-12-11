@@ -211,9 +211,24 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 
-function writeJson(file, value) {
+function writeFileRetry(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
+  let last
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      fs.writeFileSync(file, data)
+      return
+    } catch (error) {
+      last = error
+      if (error?.code !== 'EAGAIN') throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1))
+    }
+  }
+  throw last
+}
+
+function writeJson(file, value) {
+  writeFileRetry(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 function revisionOf(root) {
@@ -420,8 +435,21 @@ function evidenceFile(state, rel) {
 }
 
 function logAction(state, line) {
+  const file = path.join(state.evidence, 'actions.log')
+  const text = `${new Date().toISOString()} ${line}\n`
   fs.mkdirSync(state.evidence, { recursive: true })
-  fs.appendFileSync(path.join(state.evidence, 'actions.log'), `${new Date().toISOString()} ${line}\n`)
+  let last
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      fs.appendFileSync(file, text)
+      return
+    } catch (error) {
+      last = error
+      if (error?.code !== 'EAGAIN') throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1))
+    }
+  }
+  throw last
 }
 
 function connectCdp(wsUrl) {
@@ -461,7 +489,13 @@ function connectCdp(wsUrl) {
           })
         },
         close() {
-          ws.close()
+          // close() can throw EAGAIN after the input has already landed. That
+          // must not fail the command, or a flap looks like it never happened.
+          try {
+            ws.close()
+          } catch {
+            /* socket already gone */
+          }
         },
       })
     })
@@ -530,6 +564,90 @@ async function waitFrames(client) {
   )
 }
 
+async function dispatchKey(client, name) {
+  const spec = KEYS[name]
+  if (!spec) throw new Error(`unsupported key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  const dispatch = (type) =>
+    client.call('Input.dispatchKeyEvent', {
+      type,
+      key: spec.key,
+      code: spec.code,
+      windowsVirtualKeyCode: spec.vk,
+      nativeVirtualKeyCode: spec.vk,
+      text: type === 'keyDown' ? spec.text || '' : '',
+      unmodifiedText: type === 'keyDown' ? spec.text || '' : '',
+    })
+  await dispatch('keyDown')
+  await dispatch('keyUp')
+}
+
+// A second process cannot win a wall-clock race: the resume count is 3s, and
+// the drone falls as soon as a live run is left unpaused. The follow-up has
+// to be sent on the session that observed the moment.
+async function followUpKey(client, args) {
+  const name = args['then-key']
+  if (!name) return
+  await dispatchKey(client, name)
+  await waitFrames(client)
+}
+
+async function clickSelector(client, selector, region) {
+  const point = await evaluate(
+    client,
+    `(() => {
+        const root = document.querySelector(${JSON.stringify(selector)})
+        if (!root) return { ok: false, reason: 'missing' }
+        const describe = (el) => (el ? el.id || el.className || el.tagName : 'none')
+        if (${JSON.stringify(region || '')} === 'backdrop') {
+          const card = root.querySelector('.help-card')
+          if (!card) return { ok: false, reason: 'no help card' }
+          const rect = root.getBoundingClientRect()
+          const candidates = [
+            [rect.left + 6, rect.top + rect.height / 2],
+            [rect.right - 6, rect.top + rect.height / 2],
+            [rect.left + rect.width / 2, rect.top + 6],
+          ]
+          for (const [x, y] of candidates) {
+            if (document.elementFromPoint(x, y) === root) return { ok: true, x, y }
+          }
+          return { ok: false, reason: 'no backdrop point outside the card' }
+        }
+        const style = getComputedStyle(root)
+        if (root.classList.contains('hidden') || style.display === 'none' || style.visibility === 'hidden') {
+          return { ok: false, reason: 'not visible' }
+        }
+        root.scrollIntoView({ block: 'center', inline: 'center' })
+        const box = root.getBoundingClientRect()
+        if (box.width < 1 || box.height < 1) return { ok: false, reason: 'zero box' }
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        const hit = document.elementFromPoint(x, y)
+        if (hit !== root && !root.contains(hit)) {
+          return { ok: false, reason: 'obscured by ' + describe(hit) + ' at ' + Math.round(x) + ',' + Math.round(y) }
+        }
+        return { ok: true, x, y }
+      })()`,
+  )
+  if (!point?.ok) throw new Error(`click ${selector} failed: ${point?.reason || 'no point'}`)
+  await client.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+  await client.call('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+  await client.call('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+}
+
 // One devtools session for the whole poll. Reconnecting per sample spends
 // most of a one-second countdown digit on the socket handshake.
 async function pollProbe(client, { field, equals, timeout }) {
@@ -547,14 +665,14 @@ async function writeScreenshot(client, state, rel) {
   const target = evidenceFile(state, rel)
   fs.mkdirSync(path.dirname(target), { recursive: true })
   const shot = await client.call('Page.captureScreenshot', { format: 'png' })
-  fs.writeFileSync(target, Buffer.from(shot.data, 'base64'))
+  writeFileRetry(target, Buffer.from(shot.data, 'base64'))
   return target
 }
 
 async function writeSnapshot(state, probe, rel) {
   const target = evidenceFile(state, rel)
   fs.mkdirSync(path.dirname(target), { recursive: true })
-  fs.writeFileSync(target, formatProbe(probe, state))
+  writeFileRetry(target, formatProbe(probe, state))
   return target
 }
 
@@ -1202,60 +1320,7 @@ async function click(args) {
       if (args.screenshot)
         console.log(`ok screenshot ${await writeScreenshot(client, state, args.screenshot)}`)
     }
-    const point = await evaluate(
-      client,
-      `(() => {
-        const root = document.querySelector(${JSON.stringify(selector)})
-        if (!root) return { ok: false, reason: 'missing' }
-        const describe = (el) => (el ? el.id || el.className || el.tagName : 'none')
-        if (${JSON.stringify(region || '')} === 'backdrop') {
-          const card = root.querySelector('.help-card')
-          if (!card) return { ok: false, reason: 'no help card' }
-          const rect = root.getBoundingClientRect()
-          const candidates = [
-            [rect.left + 6, rect.top + rect.height / 2],
-            [rect.right - 6, rect.top + rect.height / 2],
-            [rect.left + rect.width / 2, rect.top + 6],
-          ]
-          for (const [x, y] of candidates) {
-            if (document.elementFromPoint(x, y) === root) return { ok: true, x, y }
-          }
-          return { ok: false, reason: 'no backdrop point outside the card' }
-        }
-        const style = getComputedStyle(root)
-        if (root.classList.contains('hidden') || style.display === 'none' || style.visibility === 'hidden') {
-          return { ok: false, reason: 'not visible' }
-        }
-        root.scrollIntoView({ block: 'center', inline: 'center' })
-        const box = root.getBoundingClientRect()
-        if (box.width < 1 || box.height < 1) return { ok: false, reason: 'zero box' }
-        const x = box.left + box.width / 2
-        const y = box.top + box.height / 2
-        const hit = document.elementFromPoint(x, y)
-        if (hit !== root && !root.contains(hit)) {
-          return { ok: false, reason: 'obscured by ' + describe(hit) + ' at ' + Math.round(x) + ',' + Math.round(y) }
-        }
-        return { ok: true, x, y }
-      })()`,
-    )
-    if (!point?.ok) throw new Error(`click ${selector} failed: ${point?.reason || 'no point'}`)
-    await client.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-    })
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-    })
+    await clickSelector(client, selector, region)
     if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
     if (field) {
       // A value painted in the press handler (the resume digit) is already
@@ -1263,6 +1328,9 @@ async function click(args) {
       // countdown reads the wall clock, so a late tick jumps from 3 to 1.
       const immediate = await readProbe(client)
       if (String(immediate?.[field]) === String(equals)) {
+        // Key before the snapshot write. The probe is already in hand, and a
+        // slow evidence write must not outlast the resume count.
+        await followUpKey(client, args)
         await captureMatch(client, state, immediate, args)
       } else {
         await waitFrames(client)
@@ -1272,43 +1340,49 @@ async function click(args) {
           equals: String(equals),
           timeout: Number(args.timeout || 2000),
         })
+        await followUpKey(client, args)
         await captureMatch(client, state, matched, args)
       }
     } else {
       await waitFrames(client)
       if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+      await followUpKey(client, args)
     }
+    if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
   })
   const waited = args['wait-field'] ? ` wait ${args['wait-field']}=${args['wait-equals']}` : ''
   const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
   const snap = args.snapshot ? ` snapshot ${args.snapshot}` : ''
-  logAction(state, `click ${selector}${region ? ` region=${region}` : ''}${waited}${snap}${shot}`)
-  console.log(`ok click ${selector}${region ? ` ${region}` : ''}${waited}`)
+  const thenKey = args['then-key'] ? ` then-key ${args['then-key']}` : ''
+  logAction(state, `click ${selector}${region ? ` region=${region}` : ''}${waited}${snap}${shot}${thenKey}`)
+  console.log(`ok click ${selector}${region ? ` ${region}` : ''}${waited}${thenKey}`)
 }
 
 async function press(args) {
   const state = loadState()
   const name = args.key
-  const spec = KEYS[name]
-  if (!spec) throw new Error(`unsupported --key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  if (!KEYS[name]) throw new Error(`unsupported --key ${name}. Known: ${Object.keys(KEYS).join(', ')}`)
+  const thenClick = args['then-click']
+  if (thenClick === true) throw new Error('press --then-click requires a selector')
   await withPage(state, async (client) => {
-    const dispatch = (type) =>
-      client.call('Input.dispatchKeyEvent', {
-        type,
-        key: spec.key,
-        code: spec.code,
-        windowsVirtualKeyCode: spec.vk,
-        nativeVirtualKeyCode: spec.vk,
-        text: type === 'keyDown' ? spec.text || '' : '',
-        unmodifiedText: type === 'keyDown' ? spec.text || '' : '',
-      })
-    await dispatch('keyDown')
-    await dispatch('keyUp')
+    await dispatchKey(client, name)
     await waitFrames(client)
     if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+    // After the key is consumed, while this socket is still open. The shot is
+    // the live frame a chained click is about to hit.
+    if (args.screenshot) console.log(`ok screenshot ${await writeScreenshot(client, state, args.screenshot)}`)
+    if (thenClick) {
+      await clickSelector(client, thenClick, args.region)
+      await waitFrames(client)
+      if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
+    }
+    await followUpKey(client, args)
   })
-  logAction(state, `press ${name}`)
-  console.log(`ok press ${name}`)
+  const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
+  const clicked = thenClick ? ` then-click ${thenClick}` : ''
+  const thenKey = args['then-key'] ? ` then-key ${args['then-key']}` : ''
+  logAction(state, `press ${name}${shot}${clicked}${thenKey}`)
+  console.log(`ok press ${name}${clicked}${thenKey}`)
 }
 
 async function blur() {
@@ -1328,10 +1402,10 @@ async function capture(args, kind) {
   await withPage(state, async (client) => {
     if (kind === 'screenshot') {
       const shot = await client.call('Page.captureScreenshot', { format: 'png' })
-      fs.writeFileSync(target, Buffer.from(shot.data, 'base64'))
+      writeFileRetry(target, Buffer.from(shot.data, 'base64'))
     } else {
       const probe = await readProbe(client)
-      fs.writeFileSync(target, formatProbe(probe, state))
+      writeFileRetry(target, formatProbe(probe, state))
     }
     if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
   })
@@ -1347,7 +1421,7 @@ async function storage() {
   })
   const body = `${JSON.stringify(probe.storage, null, 2)}\n`
   const target = path.join(state.evidence, 'storage.json')
-  fs.writeFileSync(target, body)
+  writeFileRetry(target, body)
   logAction(state, 'storage')
   process.stdout.write(body)
 }
@@ -1384,12 +1458,14 @@ async function wait(args) {
   const timeout = Number(args.timeout || 5000)
   await withPage(state, async (client) => {
     const matched = await pollProbe(client, { field: args.field, equals: String(args.equals), timeout })
+    await followUpKey(client, args)
     await captureMatch(client, state, matched, args)
   })
   const shot = args.screenshot ? ` screenshot ${args.screenshot}` : ''
   const snap = args.snapshot ? ` snapshot ${args.snapshot}` : ''
-  logAction(state, `wait ${args.field}=${args.equals}${snap}${shot}`)
-  console.log(`ok wait ${args.field}=${args.equals}`)
+  const thenKey = args['then-key'] ? ` then-key ${args['then-key']}` : ''
+  logAction(state, `wait ${args.field}=${args.equals}${snap}${shot}${thenKey}`)
+  console.log(`ok wait ${args.field}=${args.equals}${thenKey}`)
 }
 
 async function cleanup() {
@@ -1418,9 +1494,9 @@ function usage() {
   return `magpie-verify commands:
   launch [--surface vite|production|desktop|packaged]
   doctor
-  click --selector <css> [--region backdrop] [--wait-field <field> --wait-equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>]]
-  wait --field <probeField> --equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>] | wait --ms <n>
-  press --key <key>
+  click --selector <css> [--region backdrop] [--wait-field <field> --wait-equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>]] [--then-key <key>]
+  wait --field <probeField> --equals <value> [--timeout ms] [--snapshot <path>] [--screenshot <path>] [--then-key <key>] | wait --ms <n>
+  press --key <key> [--screenshot <path>] [--then-click <css>] [--then-key <key>]
   blur
   screenshot --path <evidence-relative>
   snapshot --path <evidence-relative>
@@ -1449,6 +1525,6 @@ try {
     process.exitCode = command ? 1 : 0
   }
 } catch (error) {
-  console.error(error.message || error)
+  console.error(error.stack || error.message || error)
   process.exitCode = 1
 }

@@ -542,12 +542,16 @@ async function withPage(state, fn) {
   }
 }
 
-async function evaluate(client, expression, awaitPromise = false) {
-  const result = await client.call('Runtime.evaluate', {
-    expression,
-    returnByValue: true,
-    awaitPromise,
-  })
+async function evaluate(client, expression, awaitPromise = false, timeout = 15000) {
+  const result = await client.call(
+    'Runtime.evaluate',
+    {
+      expression,
+      returnByValue: true,
+      awaitPromise,
+    },
+    timeout,
+  )
   if (result.exceptionDetails) {
     throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
   }
@@ -566,17 +570,35 @@ async function waitFrames(client) {
   )
 }
 
-// One devtools session for the whole poll. Reconnecting per sample spends
-// most of a one-second countdown digit on the socket handshake.
+// The poll has to run in the page. A DevTools round trip per sample, or two
+// animation frames before the first look, misses the toast: a software frame
+// is longer than the 1.2s the text stays up, and longer than the resume digit.
+// The first sample is synchronous, before the timer wait.
 async function pollProbe(client, { field, equals, timeout }) {
-  const deadline = Date.now() + timeout
-  let last = null
-  while (Date.now() < deadline) {
-    last = await readProbe(client)
-    if (String(last?.[field]) === equals) return last
-    await sleep(50)
+  const ms = Number(timeout)
+  if (!Number.isFinite(ms) || ms < 0) throw new Error(`bad timeout ${timeout}`)
+  const wanted = String(equals)
+  const probe = await evaluate(
+    client,
+    `(async () => {
+      const field = ${JSON.stringify(String(field))}
+      const equals = ${JSON.stringify(wanted)}
+      const deadline = Date.now() + ${ms}
+      let probe = null
+      for (;;) {
+        probe = ${PROBE}
+        if (String(probe == null ? '' : probe[field]) === equals) return probe
+        if (Date.now() >= deadline) return probe
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    })()`,
+    true,
+    ms + 5000,
+  )
+  if (String(probe?.[field]) !== wanted) {
+    throw new Error(`timed out after ${ms}ms waiting for ${field}=${wanted}, last ${probe?.[field]}`)
   }
-  throw new Error(`timed out after ${timeout}ms waiting for ${field}=${equals}, last ${last?.[field]}`)
+  return probe
 }
 
 async function writeScreenshot(client, state, rel) {
@@ -1384,26 +1406,15 @@ async function click(args) {
     if (!field && args.screenshot) await pressAfterLiveFrame(state, client, args, selector, region)
     else await locateAndPress(client, selector, region)
     if (field) {
-      // A value painted in the press handler (the resume digit) is already
-      // on screen. Yielding a frame first lets a slow frame skip it: the
-      // countdown reads the wall clock, so a late tick jumps from 3 to 1.
-      const immediate = await readProbe(client)
-      if (String(immediate?.[field]) === String(equals)) {
-        // Key before the snapshot write. The probe is already in hand, and a
-        // slow evidence write must not outlast the resume count.
-        await followUpKey(client, thenKey)
-        await captureMatch(client, state, immediate, args)
-      } else {
-        await waitFrames(client)
-        if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))
-        const matched = await pollProbe(client, {
-          field,
-          equals: String(equals),
-          timeout: Number(args.timeout || 2000),
-        })
-        await followUpKey(client, thenKey)
-        await captureMatch(client, state, matched, args)
-      }
+      const matched = await pollProbe(client, {
+        field,
+        equals: String(equals),
+        timeout: Number(args.timeout || 2000),
+      })
+      // Key before the snapshot write. A slow evidence write must not outlast
+      // the resume count; the matched probe is already in hand.
+      await followUpKey(client, thenKey)
+      await captureMatch(client, state, matched, args)
     } else {
       await waitFrames(client)
       if (client.exceptions.length) throw new Error(client.exceptions.join(' | '))

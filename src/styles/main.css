@@ -1,5 +1,6 @@
 /* Entry point. Order matters only for base.css (tokens + resets) coming first
    and media.css (breakpoints that override the rest) coming last. */
+@import './fonts.css';
 @import './base.css';
 @import './readouts.css';
 @import './menu.css';

@@ -11,13 +11,7 @@
     <title>MAGPIE-9</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700&family=Share+Tech+Mono&display=swap"
-      rel="stylesheet"
-      referrerpolicy="no-referrer"
-    />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -333,6 +327,21 @@
             </div>
           </div>
           <p id="settingsQualityCaption" class="settings-caption">DROPS A RUNG IF FRAMES RUN LONG</p>
+          <h3 class="settings-h">LOCAL DATA</h3>
+          <div class="settings-row" data-setting="records" role="group" aria-labelledby="settingNameRecords">
+            <span id="settingNameRecords" class="settings-name">RESET BESTS</span>
+            <button
+              type="button"
+              id="btnResetRecords"
+              aria-label="Reset best scores on this device"
+              aria-describedby="settingsRecordsCaption"
+            >
+              RESET
+            </button>
+            <span id="settingsRecordsCaption" class="settings-caption"
+              >CLEARS LOCAL BEST SCORES AND CHALLENGE TIMES</span
+            >
+          </div>
           <output id="settingsLive" class="sr-only" aria-live="polite"></output>
           <div class="overlay-sub back-hint">↑ ↓ ROW · ← → ADJUST · ESC RETURN</div>
           <button type="button" class="back" data-back>BACK</button>

@@ -220,9 +220,16 @@ export function createScreens(state, { refresh, help }) {
     paintSettings()
   }
 
+  function resetRecords() {
+    paintSettings()
+    settingsListener?.({ records: true })
+    settingsLive.textContent = 'LOCAL RECORDS CLEARED'
+  }
+
   function adjustSettings(dir) {
     const row = settingsRows()[settingsIndex]
     if (!row) return
+    if (row.dataset.setting === 'records') return
     if (row.dataset.setting === 'quality') applyQuality(stepQualityMode(settingsModel.quality, dir))
     else applyVolume(row.dataset.setting, dir)
   }
@@ -362,6 +369,14 @@ export function createScreens(state, { refresh, help }) {
         { stopPropagation: true },
       )
     }
+    onPress(
+      byId('btnResetRecords'),
+      () => {
+        focusSettingsRow(byId('btnResetRecords').closest('.settings-row'))
+        resetRecords()
+      },
+      { stopPropagation: true },
+    )
   }
 
   function bindEntry({ onAction }) {

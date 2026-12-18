@@ -65,6 +65,8 @@ quality: AUTO, LOW, MID, or HIGH. AUTO keeps the usual picture and drops a rung
 when frames run long. Mute still silences everything without moving the master
 slider. The browser keeps the choice (`magpie9.volume.master`,
 `magpie9.volume.music`, `magpie9.volume.effects`, `magpie9.quality`).
+**RESET BESTS** clears your personal best scores on this device: NEW GAME, BENDS,
+and challenge times. Settings are kept.
 
 ## Bends
 
@@ -133,7 +135,7 @@ Landscape only. Portrait shows a rotate overlay and pauses the run.
 - Backgrounding the tab auto-pauses. Jump to resume once you are back in landscape.
 - PAUSE (top left) holds the run; tap CONTINUE for a 3-2-1 countdown, then the run carries on with no automatic jump. QUIT returns to the menu. A stray flap will not resume it or skip the countdown.
 
-Installed Android PWAs open fullscreen and locked to landscape. iPhone Safari has no element fullscreen; add to Home Screen for a chrome-less page. A PNG `apple-touch-icon` is a follow-up.
+Installed Android PWAs open fullscreen and locked to landscape. iPhone Safari has no element fullscreen; add to Home Screen for a chrome-less page.
 
 ## Rendering
 
@@ -158,13 +160,16 @@ screen-space pulses.
 ```bash
 npm test            # node:test under src/, api/, desktop/src/, and desktop/scripts/
 npm run lint        # oxlint on src/, api/, desktop/src/, desktop/scripts/, vite.config.js
+npm run typecheck   # tsc over src/ in plain-JS mode, no output
 npm run build       # vite production build
+npm run size        # gzip budget for each built chunk (needs a build first)
 npm run format      # prettier --write (format:check in CI)
 ```
 
 `npm install` and `npm ci` run `prepare`, which installs a pre-push hook
-(format check, lint, and tests). GitHub Actions runs the format check, lint,
-tests, and the production build on every push and PR.
+(format check, lint, typecheck, and tests). GitHub Actions runs the format
+check, lint, typecheck, tests, size check, and the production build on every
+push and PR.
 
 Tests sit next to the code they cover. The rules (`src/config`, `src/lib`,
 `api/_lib`, and the pure `src/game` modules such as `run`, `hold`, and

@@ -17,7 +17,7 @@ export const MENU_BLURBS = {
 }
 
 /** Settings rows in on-screen order. Left and right adjust the highlighted row. */
-export const SETTINGS_ROWS = ['master', 'music', 'effects', 'quality']
+export const SETTINGS_ROWS = ['master', 'music', 'effects', 'quality', 'records']
 
 /** One line under the quality choices. */
 export const QUALITY_CAPTIONS = {
@@ -66,8 +66,7 @@ export function keysHint(scene) {
     scene === 'dead' ||
     scene === 'credits' ||
     scene === 'scores' ||
-    scene === 'settings' ||
-    scene === 'entry'
+    scene === 'settings'
   ) {
     return 'H HELP · M MUTE'
   }

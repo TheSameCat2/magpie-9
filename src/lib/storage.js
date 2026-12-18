@@ -14,6 +14,8 @@ const KEYS = {
   challengeBest: (day) => `magpie9.challenge.${day}`,
 }
 
+const CHALLENGE_PREFIX = 'magpie9.challenge.'
+
 function read(key) {
   try {
     return localStorage.getItem(key)
@@ -57,12 +59,36 @@ export function loadChallengeBest(day) {
   return day ? readPositiveNumber(KEYS.challengeBest(day)) : 0
 }
 
+/** Remove every challenge best key, except `keep` when a day is given. */
+function pruneChallengeBests(keep = null) {
+  try {
+    const stale = []
+    const current = keep ? KEYS.challengeBest(keep) : null
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(CHALLENGE_PREFIX) && key !== current) stale.push(key)
+    }
+    for (const key of stale) localStorage.removeItem(key)
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 /** Stores `ms` only if it beats the saved time; returns the resulting best. */
 export function saveChallengeBest(day, ms) {
   const previous = loadChallengeBest(day)
   if (previous && ms >= previous) return previous
   write(KEYS.challengeBest(day), String(ms))
+  // Yesterday's best is dead weight; keep only the current day's key.
+  pruneChallengeBests(day)
   return ms
+}
+
+/** Remove every personal best on this device: run, BENDS, and challenge times. */
+export function clearRecords() {
+  remove(KEYS.best)
+  remove(KEYS.bendsBest)
+  pruneChallengeBests()
 }
 
 export function loadMuted() {

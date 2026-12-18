@@ -10,7 +10,7 @@ import { fillIdentity } from '../lib/centreline.js'
 import { damp } from '../lib/math.js'
 import { createRng } from '../lib/rng.js'
 import { formatTime } from '../lib/time.js'
-import { loadBest, loadChallengeBest, saveBest, saveChallengeBest } from '../lib/storage.js'
+import { clearRecords, loadBest, loadChallengeBest, saveBest, saveChallengeBest } from '../lib/storage.js'
 import { UNIFORMS, kickUniform } from '../render/uniforms.js'
 import { hitTunnel, passContact } from '../world/collision.js'
 import { createHud } from '../hud/index.js'
@@ -725,6 +725,11 @@ export function createGame({
       if (change.quality) {
         qualityChoice = change.quality
         onQuality?.(change.quality)
+      }
+      if (change.records) {
+        clearRecords()
+        best = loadBest()
+        hud.setBest(best)
       }
     },
     onExit() {

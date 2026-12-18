@@ -589,7 +589,8 @@ test('toggle buttons keep constant visible-text-inclusive aria-labels while togg
 test('scores tabs, settings radios, volume live output, and entry live output maintain ARIA state', () => {
   const { document: doc } = createDomEnv()
   const hud = createHud()
-  hud.bindMenu({})
+  const changes = []
+  hud.bindMenu({ onSettings: (change) => changes.push(change) })
 
   // LOADING keeps visible text 'LOADING' while suppressing role="status" live noise.
   hud.showScores(null, -1, 'LOADING', { kind: 'run' })
@@ -625,6 +626,12 @@ test('scores tabs, settings radios, volume live output, and entry live output ma
   pressPointer(doc.querySelector('[data-setting="master"] [data-settings-nudge="-1"]'))
   assert.equal(doc.querySelector('[data-setting="master"] .settings-readout').textContent, '90')
   assert.equal(doc.getElementById('settingsLive').textContent, 'MASTER 90')
+
+  // RESET BESTS asks the game to clear local records and announces the result.
+  pressPointer(doc.getElementById('btnResetRecords'))
+  assert.deepEqual(changes.at(-1), { records: true })
+  assert.equal(doc.getElementById('settingsLive').textContent, 'LOCAL RECORDS CLEARED')
+  assert.equal(doc.querySelector('[data-setting="records"]').classList.contains('sel'), true)
 
   // Initials entry announces slot & initials politely through #entryLive and clears on hide.
   hud.showEntry(15, 2, { chars: ['M', 'A', 'G'], cursor: 1 })

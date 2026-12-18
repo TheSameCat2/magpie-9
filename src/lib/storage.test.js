@@ -6,6 +6,7 @@ import {
   loadMuted,
   loadQualityChoice,
   loadVolumes,
+  clearRecords,
   saveBest,
   saveChallengeBest,
   saveMuted,
@@ -19,6 +20,10 @@ beforeEach(() => {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
     removeItem: (k) => store.delete(k),
+    get length() {
+      return store.size
+    },
+    key: (i) => [...store.keys()][i] ?? null,
   }
 })
 
@@ -43,6 +48,28 @@ test('challenge best only improves', () => {
   assert.equal(saveChallengeBest('2026-09-14', 70_000), 60_000)
   assert.equal(saveChallengeBest('2026-09-14', 50_000), 50_000)
   assert.equal(loadChallengeBest(null), 0)
+})
+
+test('challenge best keeps only the current day key', () => {
+  saveChallengeBest('2026-09-14', 60_000)
+  saveChallengeBest('2026-09-15', 70_000)
+  assert.equal(loadChallengeBest('2026-09-14'), 0)
+  assert.equal(loadChallengeBest('2026-09-15'), 70_000)
+  assert.equal(localStorage.getItem('magpie9.challenge.2026-09-14'), null)
+})
+
+test('clearRecords removes bests and challenge times but keeps settings', () => {
+  saveBest(17)
+  saveBest(9, 'bends')
+  saveChallengeBest('2026-09-15', 70_000)
+  saveVolume('music', 0.4)
+  saveQualityChoice('1')
+  clearRecords()
+  assert.equal(loadBest(), 0)
+  assert.equal(loadBest('bends'), 0)
+  assert.equal(loadChallengeBest('2026-09-15'), 0)
+  assert.equal(loadVolumes().music, 0.4)
+  assert.equal(loadQualityChoice(), '1')
 })
 
 test('mute flag round-trips', () => {

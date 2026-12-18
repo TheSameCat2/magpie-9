@@ -46,14 +46,19 @@ test('settings rows follow the copy order', () => {
   assert.deepEqual(rows, [...SETTINGS_ROWS])
 })
 
-test('index.html and manifest declare dark color-scheme, persistent main landmark, referrer policy, and no audio preload', () => {
+test('index.html and manifest declare dark color-scheme, persistent main landmark, local assets, and no audio preload', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
   assert.match(html, /<meta\s+name="color-scheme"\s+content="dark"\s*\/>/)
   assert.doesNotMatch(html, /rel="preload"[^>]*magpie-melody\.mp3/)
+  assert.doesNotMatch(html, /fonts\.googleapis\.com|fonts\.gstatic\.com/, 'fonts are bundled in public/fonts')
   assert.match(
     html,
-    /<link[\s\S]*?href="https:\/\/fonts\.googleapis\.com\/css2\?[^"]+"[\s\S]*?referrerpolicy="no-referrer"[\s\S]*?\/>/,
+    /<link[^>]*rel="apple-touch-icon"[^>]*href="\/apple-touch-icon\.png"[^>]*sizes="180x180"[^>]*\/>/,
   )
+  const icon = fs.readFileSync(path.join(ROOT, 'public', 'apple-touch-icon.png'))
+  assert.deepEqual([...icon.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.equal(icon.readUInt32BE(16), 180)
+  assert.equal(icon.readUInt32BE(20), 180)
   assert.match(html, /<main id="hud">[\s\S]*<\/main>/)
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'manifest.webmanifest'), 'utf8'))
@@ -67,7 +72,7 @@ test('index.html uses semantic headings, list roles, tabpanel, grouped settings,
 
   assert.doesNotMatch(html, /<div[^>]*class="[^"]*\b(?:overlay-title|settings-h|help-orb-name)\b/)
   assert.equal([...html.matchAll(/<h2\b[^>]*class="overlay-title"/g)].length, 11)
-  assert.equal([...html.matchAll(/<h3\b[^>]*class="settings-h"/g)].length, 2)
+  assert.equal([...html.matchAll(/<h3\b[^>]*class="settings-h"/g)].length, 3)
   assert.equal([...html.matchAll(/<h4\b[^>]*class="help-orb-name"/g)].length, 3)
 
   assert.match(html, /<div id="lives"[^>]*\brole="img"/)
@@ -80,7 +85,7 @@ test('index.html uses semantic headings, list roles, tabpanel, grouped settings,
   }
 
   assert.doesNotMatch(html, /class="settings-row[^"]*"[^>]*aria-current/)
-  assert.equal([...html.matchAll(/class="settings-row[^"]*"[^>]*role="group"/g)].length, 4)
+  assert.equal([...html.matchAll(/class="settings-row[^"]*"[^>]*role="group"/g)].length, 5)
   assert.equal(
     [...html.matchAll(/data-quality="[^"]+"[\s\S]*?aria-describedby="settingsQualityCaption"/g)].length,
     4,

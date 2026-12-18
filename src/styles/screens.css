@@ -225,6 +225,23 @@
   grid-template-columns: 7.2em minmax(0, 1fr);
   margin-top: 4px;
 }
+.settings-row[data-setting='records'] {
+  grid-template-columns: 7.2em minmax(var(--hit), auto) 1fr;
+  margin-top: 4px;
+}
+.settings-row[data-setting='records'] .settings-caption {
+  margin: 0;
+  text-align: start;
+}
+#btnResetRecords {
+  min-block-size: var(--hit);
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 42, 109, 0.6);
+  background: rgba(7, 8, 12, 0.72);
+  color: var(--mag);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.2em;
+}
 .settings-name {
   color: var(--ink);
   font-size: var(--fs-sm);
